@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Astro Collector</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            background: linear-gradient(135deg, #1f013d 0%, #000000 100%);
+            color: #E8EBF3;
+            font-family: 'Inter', sans-serif;
+            overflow-x: hidden;
+            padding: 20px;
+        }
+
+        #game-container {
+            width: 95%;
+            max-width: 600px;
+            border: 4px solid #6366f1; /* Indigo-500 */
+            border-radius: 20px;
+            box-shadow: 0 0 40px rgba(99, 102, 241, 0.7);
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            background-color: #0b0213;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            touch-action: none; /* Prevent browser scrolling on touch */
+        }
+
+        #info-bar {
+            display: flex;
+            justify-content: space-between;
+            padding: 10px 20px;
+            background-color: #1f013d;
+            border-bottom: 2px solid #6366f1;
+            font-size: 1rem;
+            flex-wrap: wrap; /* Ensure responsiveness */
+        }
+
+        #power-up-status {
+            width: 100%;
+            text-align: center;
+            padding: 5px 0;
+            color: #34d399; /* Emerald */
+            font-weight: bold;
+            display: none; /* Hidden by default */
+            transition: all 0.3s ease-in-out;
+            background-color: rgba(52, 211, 153, 0.1);
+            border-top: 1px solid #34d399;
+        }
+
+        #controls {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            padding: 15px 0;
+            background-color: #0b0213;
+        }
+
+        .game-button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 10px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            background: #4f46e5; /* Indigo-600 */
+            color: #ffffff;
+            box-shadow: 0 4px 0 #3730a3; /* Indigo-800 */
+        }
+
+        .game-button:hover {
+            background: #6366f1; /* Indigo-500 */
+            box-shadow: 0 2px 0 #3730a3;
+            transform: translateY(2px);
+        }
+
+        .game-button:active {
+            box-shadow: none;
+            transform: translateY(4px);
+        }
+
+        .mobile-control {
+            display: none; /* Hidden by default */
+            font-size: 2rem;
+            width: 60px;
+            height: 60px;
+            opacity: 0.8;
+            box-shadow: 0 4px 0 #1e1b4b; /* Darker blue */
+        }
+
+        .message-box {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: rgba(11, 2, 19, 0.95);
+            border: 3px solid #6366f1;
+            padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 0 50px rgba(99, 102, 241, 0.9);
+            text-align: center;
+            z-index: 100;
+            display: none;
+        }
+
+        @media (max-width: 640px) {
+            #controls {
+                flex-direction: row;
+                justify-content: space-around;
+                width: 100%;
+                gap: 0;
+            }
+            .mobile-control {
+                display: block; /* Show on small screens */
+            }
+            .game-button:not(.mobile-control) {
+                /* Hide Restart on mobile, use message box button */
+                display: none;
+            }
+        }
+    </style>
+    <!-- Load Firebase Libraries -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db, auth;
+        let userId = null;
+        let isAuthReady = false;
+        let highScoreRef = null;
+
+        // Set log level for debugging
+        setLogLevel('Debug');
+
+        // Initialize Firebase and Authentication
+        const setupFirebase = async () => {
+            try {
+                if (Object.keys(firebaseConfig).length === 0) {
+                    console.error("Firebase configuration is missing. Cannot proceed with data persistence.");
+                    document.getElementById('db-status').textContent = 'DB: Error (No Config)';
+                    isAuthReady = true; // Still allow game to run locally
+                    return;
+                }
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                // Authenticate
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        document.getElementById('db-status').textContent = `DB: Connected (User: ${user.uid.substring(0, 8)}...)`;
+                        isAuthReady = true;
+                        // Set up Firestore listeners after auth is ready
+                        setupFirestoreListener();
+                    } else {
+                        userId = null;
+                        document.getElementById('db-status').textContent = 'DB: Disconnected';
+                        isAuthReady = true;
+                    }
+                });
+
+            } catch (error) {
+                console.error("Firebase setup failed:", error);
+                document.getElementById('db-status').textContent = 'DB: Error (Setup Failed)';
+                isAuthReady = true;
+            }
+        };
+
+        const setupFirestoreListener = () => {
+            if (!db || !isAuthReady) return;
+
+            // Public Data Path for High Score
+            const path = `/artifacts/${appId}/public/data/astro_collector/high_score`;
+            highScoreRef = doc(db, path);
+
+            // Listen for real-time changes to the high score
+            onSnapshot(highScoreRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    window.GLOBAL_HIGH_SCORE = data.score || 0;
+                    window.updateHighScoreDisplay();
+                    console.log("Real-time High Score Update:", window.GLOBAL_HIGH_SCORE);
+                } else {
+                    window.GLOBAL_HIGH_SCORE = 0;
+                    window.updateHighScoreDisplay();
+                    console.log("No high score found. Initializing to 0.");
+                }
+            }, (error) => {
+                console.error("Error listening to high score:", error);
+            });
+        };
+
+        window.saveHighScore = async (newScore) => {
+            if (!db || !highScoreRef || !userId || newScore <= window.GLOBAL_HIGH_SCORE) {
+                console.log("Not saving score. DB not ready or score not higher.");
+                return;
+            }
+            try {
+                // Fetch current score one last time to prevent race condition
+                const docSnap = await getDoc(highScoreRef);
+                let currentHighestScore = 0;
+                if (docSnap.exists()) {
+                    currentHighestScore = docSnap.data().score || 0;
+                }
+
+                if (newScore > currentHighestScore) {
+                    await setDoc(highScoreRef, {
+                        score: newScore,
+                        userId: userId,
+                        timestamp: new Date().toISOString()
+                    });
+                    console.log("New high score saved:", newScore);
+                }
+            } catch (error) {
+                console.error("Failed to save high score:", error);
+            }
+        };
+
+        // Call setup on window load
+        window.addEventListener('load', setupFirebase);
+    </script>
+
+</head>
+<body>
+
+    <div id="game-container">
+        <div id="info-bar">
+            <span>Score: <span id="current-score">0</span></span>
+            <span>High Score: <span id="high-score">0</span></span>
+            <span id="db-status">DB: Connecting...</span>
+        </div>
+        <div id="power-up-status"></div>
+        <canvas id="gameCanvas"></canvas>
+        <div id="controls">
+            <button id="restart-button" class="game-button">Restart Game</button>
+            <button id="left-button" class="game-button mobile-control">◀</button>
+            <button id="right-button" class="game-button mobile-control">▶</button>
+        </div>
+    </div>
+
+    <!-- Game Over Message Box -->
+    <div id="message-box" class="message-box">
+        <h2 id="message-title" style="color: #4f46e5;">GAME OVER</h2>
+        <p>Your Score: <span id="final-score">0</span></p>
+        <p id="high-score-message" style="color: #fcd34d; font-weight: bold;"></p>
+        <button id="message-restart" class="game-button" style="margin-top: 20px;">Play Again</button>
+        <p style="margin-top: 15px; font-size: 0.8rem; color: #9ca3af;">User ID: <span id="display-user-id">Connecting...</span></p>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const restartButton = document.getElementById('restart-button');
+        const leftButton = document.getElementById('left-button');
+        const rightButton = document.getElementById('right-button');
+        const scoreDisplay = document.getElementById('current-score');
+        const highScoreDisplay = document.getElementById('high-score');
+        const messageBox = document.getElementById('message-box');
+        const messageRestartButton = document.getElementById('message-restart');
+        const finalScoreSpan = document.getElementById('final-score');
+        const highScoreMessage = document.getElementById('high-score-message');
+        const displayUserIdSpan = document.getElementById('display-user-id');
+        const powerUpStatus = document.getElementById('power-up-status');
+
+        // Global game state
+        let animationFrameId;
+        let isRunning = false;
+        let score = 0;
+        let player, fallingObjects = [];
+        let backgroundStars = [];
+        let keys = { ArrowLeft: false, ArrowRight: false };
+        let touchMove = 0; // -1 for left, 1 for right, 0 for stop
+
+        // Power-Up State
+        let scoreMultiplier = 1;
+        let powerUpEndTime = 0;
+        const POWER_UP_DURATION = 7000; // 7 seconds
+
+        // Firebase Global Score (updated by the listener in the module script)
+        window.GLOBAL_HIGH_SCORE = 0;
+        
+        // --- Game Entities (Classes MUST be defined before they are instantiated) ---
+
+        class Player {
+            constructor() {
+                this.width = 60;
+                this.height = 15;
+                this.x = canvas.width / 2 - this.width / 2;
+                this.y = canvas.height - this.height - 10;
+                this.speed = 8;
+                this.color = '#fcd34d'; // Amber-300
+            }
+
+            draw() {
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                // Draw a simple spaceship/collector
+                // Main body
+                ctx.rect(this.x, this.y, this.width, this.height);
+                // Thrusters (simple triangles)
+                ctx.moveTo(this.x + 5, this.y + this.height);
+                ctx.lineTo(this.x, this.y + this.height + 8);
+                ctx.lineTo(this.x + 10, this.y + this.height + 8);
+                ctx.fill();
+
+                ctx.moveTo(this.x + this.width - 5, this.y + this.height);
+                ctx.lineTo(this.x + this.width, this.y + this.height + 8);
+                ctx.lineTo(this.x + this.width - 10, this.y + this.height + 8);
+                ctx.fill();
+                ctx.closePath();
+            }
+
+            update() {
+                if (keys.ArrowLeft || touchMove === -1) {
+                    this.x -= this.speed;
+                }
+                if (keys.ArrowRight || touchMove === 1) {
+                    this.x += this.speed;
+                }
+
+                // Keep player within bounds
+                if (this.x < 0) this.x = 0;
+                if (this.x + this.width > canvas.width) this.x = canvas.width - this.width;
+            }
+        }
+
+        class FallingObject {
+            constructor() {
+                this.size = 15 + Math.random() * 5;
+                this.x = Math.random() * (canvas.width - this.size);
+                this.y = -this.size;
+                this.speed = 2 + Math.random() * 3; 
+                this.emoji = '❓';
+                this.color = '#fff';
+            }
+
+            draw() {
+                // Use a shadow for the "glow" effect
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = this.color;
+
+                ctx.font = `${this.size}px sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.fillText(this.emoji, this.x, this.y);
+
+                ctx.shadowBlur = 0; // Reset shadow
+            }
+
+            update() {
+                this.y += this.speed;
+            }
+
+            isOffScreen() {
+                return this.y > canvas.height + this.size;
+            }
+
+            // Simple box collision
+            checkCollision(p) {
+                return this.x < p.x + p.width &&
+                       this.x + this.size > p.x &&
+                       this.y < p.y + p.height &&
+                       this.y + this.size > p.y;
+            }
+        }
+
+        class Star extends FallingObject {
+            constructor() {
+                super();
+                this.points = 1;
+                this.emoji = '⭐';
+                this.color = '#6366f1'; // Indigo-500
+            }
+        }
+
+        class Meteoroid extends FallingObject {
+            constructor() {
+                super();
+                this.size = 20 + Math.random() * 10;
+                this.speed = 3 + Math.random() * 4; // Slightly faster and bigger
+                this.emoji = '☄️';
+                this.color = '#dc2626'; // Red-600
+            }
+        }
+
+        class GalaxyGem extends FallingObject {
+            constructor() {
+                super();
+                this.size = 25;
+                this.speed = 2.5; // Fixed, medium speed
+                this.emoji = '💎';
+                this.color = '#34d399'; // Emerald-400
+            }
+        }
+
+        class BackgroundStar {
+            constructor() {
+                this.x = Math.random() * canvas.width;
+                this.y = Math.random() * canvas.height;
+                this.radius = Math.random() * 1.5 + 0.5;
+                this.speed = Math.random() * 0.5 + 0.2;
+            }
+
+            draw() {
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            update() {
+                this.y += this.speed;
+                if (this.y > canvas.height) {
+                    this.y = 0; // Loop star back to the top
+                    this.x = Math.random() * canvas.width; // New random x
+                }
+            }
+        }
+
+        // --- Utility Functions ---
+
+        // Function to update the high score display
+        window.updateHighScoreDisplay = () => {
+            highScoreDisplay.textContent = window.GLOBAL_HIGH_SCORE;
+        };
+
+        // Function to handle canvas resizing
+        function resizeCanvas() {
+            canvas.width = canvas.clientWidth;
+            // Set a fixed aspect ratio for height (e.g., 600x400)
+            canvas.height = canvas.width / (600 / 400); 
+            // Cap the height on very large screens
+            if (canvas.height > 600) canvas.height = 600;
+
+            if (player) {
+                player.x = canvas.width / 2 - player.width / 2; // Recenter player on resize
+            }
+            // Re-initialize background stars on resize
+            initBackgroundStars(); 
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // --- Background Functions (Safe to define here since BackgroundStar is defined above) ---
+
+        function initBackgroundStars() {
+            backgroundStars = [];
+            const count = Math.floor(canvas.width / 15); // Density based on width
+            for (let i = 0; i < count; i++) {
+                backgroundStars.push(new BackgroundStar());
+            }
+        }
+
+        function drawBackground() {
+            for (const star of backgroundStars) {
+                star.update();
+                star.draw();
+            }
+        }
+        
+        // --- Game Loop and Control ---
+
+        function initGame() {
+            // Update User ID display in the message box
+            const auth = window.auth;
+            if (auth && auth.currentUser) {
+                displayUserIdSpan.textContent = auth.currentUser.uid;
+            }
+
+            score = 0;
+            fallingObjects = [];
+            scoreMultiplier = 1;
+            powerUpEndTime = 0;
+            player = new Player();
+            scoreDisplay.textContent = score;
+            messageBox.style.display = 'none';
+            powerUpStatus.style.display = 'none';
+
+            isRunning = true;
+            resizeCanvas(); 
+            // initBackgroundStars() is called inside resizeCanvas, no need to call twice here.
+
+            if (animationFrameId) cancelAnimationFrame(animationFrameId);
+            gameLoop();
+        }
+
+        let spawnTimer = 0;
+        const spawnRate = 60; // Spawn every 60 frames (approx 1 second)
+
+        function updatePowerUp(timestamp) {
+            if (powerUpEndTime > timestamp) {
+                // Power-up is active
+                const remainingTime = Math.ceil((powerUpEndTime - timestamp) / 1000);
+                scoreMultiplier = 2;
+                powerUpStatus.textContent = `2X MULTIPLIER ACTIVE! (${remainingTime}s)`;
+                powerUpStatus.style.display = 'block';
+            } else {
+                // Power-up has expired
+                scoreMultiplier = 1;
+                powerUpStatus.style.display = 'none';
+            }
+        }
+
+        function gameLoop(timestamp) {
+            if (!isRunning) return;
+
+            // 1. Update Power-up State
+            updatePowerUp(timestamp);
+
+            // 2. Clear Canvas & Draw Background
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawBackground();
+
+            // 3. Update and Draw Player
+            player.update();
+            player.draw();
+
+            // 4. Spawn Objects (Stars, Meteoroids, Gems)
+            spawnTimer++;
+            if (spawnTimer >= spawnRate) {
+                const rand = Math.random();
+                if (rand < 0.05) { // 5% chance for Gem
+                    fallingObjects.push(new GalaxyGem());
+                } else if (rand < 0.25) { // 20% chance for Meteoroid (0.05 + 0.20 = 0.25)
+                    fallingObjects.push(new Meteoroid());
+                } else { // 75% chance for Star
+                    fallingObjects.push(new Star());
+                }
+                spawnTimer = 0;
+            }
+
+            // 5. Update, Draw, and Check Objects
+            for (let i = fallingObjects.length - 1; i >= 0; i--) {
+                const object = fallingObjects[i];
+                object.update();
+                object.draw();
+
+                // Collision Check
+                if (object.checkCollision(player)) {
+                    if (object instanceof Star) { 
+                        score += object.points * scoreMultiplier; // Apply multiplier
+                        scoreDisplay.textContent = score;
+                        fallingObjects.splice(i, 1); // Remove collected star
+                    } else if (object instanceof Meteoroid) {
+                        gameOver(); // HIT AN OBSTACLE!
+                        return;
+                    } else if (object instanceof GalaxyGem) {
+                        // Activate Power-up
+                        powerUpEndTime = timestamp + POWER_UP_DURATION;
+                        fallingObjects.splice(i, 1); // Remove collected gem
+                        powerUpStatus.style.transform = 'scale(1.1)'; // Visual feedback
+                        setTimeout(() => { powerUpStatus.style.transform = 'scale(1)'; }, 100);
+                    }
+                }
+                // Off-Screen Check
+                else if (object.isOffScreen()) {
+                    if (object instanceof Star) {
+                        gameOver(); // MISSED A STAR!
+                        return;
+                    } else {
+                        // Meteoroids and Gems just disappear if they are missed
+                        fallingObjects.splice(i, 1); 
+                    }
+                }
+            }
+
+            // 6. Loop
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        function gameOver() {
+            isRunning = false;
+            cancelAnimationFrame(animationFrameId);
+
+            // Reset multiplier visually and logically
+            scoreMultiplier = 1;
+            powerUpStatus.style.display = 'none';
+
+            // Update Message Box
+            finalScoreSpan.textContent = score;
+            highScoreMessage.textContent = "";
+
+            if (score > window.GLOBAL_HIGH_SCORE) {
+                highScoreMessage.textContent = "NEW HIGH SCORE!";
+                // Save to Firestore
+                window.saveHighScore(score);
+            } else if (window.GLOBAL_HIGH_SCORE > 0) {
+                highScoreMessage.textContent = `Keep going! Beat ${window.GLOBAL_HIGH_SCORE}!`;
+            } else {
+                highScoreMessage.textContent = "Time to set the first High Score!";
+            }
+
+            messageBox.style.display = 'block';
+        }
+
+        // --- Event Listeners ---
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault(); // Prevent scrolling
+                keys[e.key] = true;
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                keys[e.key] = false;
+            }
+        });
+
+        restartButton.addEventListener('click', initGame);
+        messageRestartButton.addEventListener('click', initGame);
+
+        // Mobile Controls (Touch/Click)
+        const startMove = (direction) => (e) => { e.preventDefault(); touchMove = direction; };
+        const stopMove = () => { touchMove = 0; };
+
+        leftButton.addEventListener('mousedown', startMove(-1));
+        leftButton.addEventListener('touchstart', startMove(-1));
+        rightButton.addEventListener('mousedown', startMove(1));
+        rightButton.addEventListener('touchstart', startMove(1));
+
+        document.addEventListener('mouseup', stopMove);
+        document.addEventListener('touchend', stopMove);
+
+        // Auto-start the game on load (after Firebase setup)
+        window.addEventListener('load', () => {
+            // Wait for Firebase setup to complete (or fail gracefully)
+            setTimeout(initGame, 1000); 
+        });
+    </script>
+</body>
+</html>
